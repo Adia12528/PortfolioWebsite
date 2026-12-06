@@ -1,43 +1,106 @@
-# Simple workflow for deploying static content to GitHub Pages
-name: Deploy static content to Pages
+name: Deploy portfolio to GitHub Pages
 
 on:
-  # Runs on pushes targeting the default branch
   push:
     branches: ["main"]
-
-  # Allows you to run this workflow manually from the Actions tab
+    paths:
+      - ".github/workflows/static.yml"
+      - ".nojekyll"
+      - "index.html"
+      - "script.js"
+      - "style.css"
+      - "resources/**"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/static.yml"
+      - ".nojekyll"
+      - "index.html"
+      - "script.js"
+      - "style.css"
+      - "resources/**"
   workflow_dispatch:
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
 concurrency:
-  group: "pages"
-  cancel-in-progress: true
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Single deploy job since we're just deploying
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Pages
+
+      - name: Validate HTML and local assets
+        run: |
+          node --check script.js
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import unquote, urlsplit
+
+          class LocalAssetParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.missing = []
+
+              def handle_starttag(self, tag, attrs):
+                  for name, value in attrs:
+                      if name not in ("href", "src") or not value:
+                          continue
+                      parsed = urlsplit(value)
+                      if parsed.scheme or parsed.netloc or not parsed.path:
+                          continue
+                      asset = Path(unquote(parsed.path).lstrip("/"))
+                      if not asset.is_file():
+                          self.missing.append(f"{tag}[{name}]={value}")
+
+          parser = LocalAssetParser()
+          parser.feed(Path("index.html").read_text(encoding="utf-8"))
+          parser.close()
+
+          if parser.missing:
+              raise SystemExit("Missing local assets:\n" + "\n".join(parser.missing))
+
+          print("HTML parsed and all local href/src assets exist.")
+          PY
+
+      - name: Configure GitHub Pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
-      - name: Upload artifact
+
+      - name: Stage static site
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          site_dir="$RUNNER_TEMP/pages-site"
+          mkdir -p "$site_dir/resources"
+          cp index.html style.css script.js .nojekyll "$site_dir/"
+          cp -R resources/. "$site_dir/resources/"
+
+      - name: Upload Pages artifact
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload entire repository
-          path: '.'
+          path: ${{ runner.temp }}/pages-site
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
